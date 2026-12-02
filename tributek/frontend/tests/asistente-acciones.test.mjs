@@ -2,8 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
+const privacyUrl = 'data:text/javascript;base64,' + Buffer.from(ts.transpileModule(readFileSync(new URL('../app/components/ia/privacidad.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText).toString('base64')
 const source = readFileSync(new URL('../app/components/ia/interfaz.ts', import.meta.url), 'utf8')
-const { validarPropuesta, rutasPermitidas, comprobarDestino } = await import('data:text/javascript;base64,' + Buffer.from(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText).toString('base64'))
+const { validarPropuesta, rutasPermitidas, comprobarDestino } = await import('data:text/javascript;base64,' + Buffer.from(ts.transpileModule(source.replaceAll("'./privacidad'", JSON.stringify(privacyUrl)), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText).toString('base64'))
 const captura = { controles: [{ id: '1', nombre: 'Guardar', tipo: 'boton' }, { id: '2', nombre: 'Monto', tipo: 'numero' }] }
 test('solo admite rutas conocidas del portal actual', () => {
   assert.deepEqual(rutasPermitidas('/login'), [])

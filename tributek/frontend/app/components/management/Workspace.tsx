@@ -17,8 +17,10 @@ import ClientCreateModal, {
 import ClientSheet, { PaymentForm, type ClientView } from "./ClientSheet";
 import Formalization from "./Formalization";
 import HomeCharts from "./HomeCharts"
+import PeriodSelector from "./PeriodSelector"
 import {
   receivedByCategory,
+  invoiceSummary,
   balance,
   debt,
   extra,
@@ -74,38 +76,53 @@ const viewDescriptions: Record<View, string> = {
   formalizaciones: "Da seguimiento al proceso de constitución de empresas por cliente.",
 };
 
-/** Compara facturas con número y fecha contra una referencia ingresada. */
+/** Compara honorarios o facturas registradas con una referencia ingresada manualmente. */
 function InvoiceComparison({ invoices, hidden }: { invoices: Invoice[]; hidden: boolean }) {
-  const [reference, setReference] = useState("");
-  const total = invoices
-    .filter((i) => i.number && i.date)
-    .reduce((s, i) => s + i.amount, 0);
+  const [reference, setReference] = useState("")
+  const [basis, setBasis] = useState<"all" | "registered">("all")
+  const summary = invoiceSummary(invoices)
+  const total = basis === "all" ? summary.total : summary.registered
+  const referenceAmount = reference === "" ? null : Number(reference)
+  const validReference = referenceAmount !== null && Number.isSafeInteger(referenceAmount) && referenceAmount >= 0
+  const difference = validReference ? total - referenceAmount! : null
   return (
-    <section className="tk-card tk-panel">
-      <h2>Comparación con SII</h2>
+    <div className="tk-panel">
+      <p className="tk-subtle">Compara los servicios de todo el período con el total del SII ingresado manualmente.</p>
       <div className="tk-grid">
-        <div className="tk-line">
-          <span>Total con factura registrada</span>
-          <Money value={total} hidden={hidden} />
-        </div>
+        <Field label="Montos de TRIBUTEK a comparar">
+          <select value={basis} onChange={(e) => setBasis(e.target.value as "all" | "registered")}>
+            <option value="all">Todos los honorarios del mes</option>
+            <option value="registered">Solo facturas con número y fecha</option>
+          </select>
+        </Field>
         <Field label="Total informado por SII">
           <input
-            className="tk-sii-reference"
+            aria-label="Total informado por SII"
             type="number"
             min="0"
+            step="1"
             value={reference}
             onChange={(e) => setReference(e.target.value)}
           />
         </Field>
       </div>
-      {reference !== "" && (
-        <p className="tk-subtle">
-          Diferencia:{" "}
-          <Money value={total - Number(reference)} hidden={hidden} />
-        </p>
-      )}
-    </section>
-  );
+      <div className="tk-grid">
+        <div className="tk-line">
+          <span>{basis === "all" ? "Total de honorarios del mes" : "Total con factura registrada"}</span>
+          <Money value={total} hidden={hidden} />
+        </div>
+        {difference !== null && <div className="tk-line" role="status" aria-live="polite">
+          <span>Diferencia (TRIBUTEK − SII)</span>
+          <Money value={difference} hidden={hidden} />
+        </div>}
+      </div>
+      {summary.pendingCount > 0 && <p className="tk-subtle">
+        {summary.pendingCount} {summary.pendingCount === 1 ? "servicio sin número o fecha de factura" : "servicios sin número o fecha de factura"}: <Money value={summary.pending} hidden={hidden} />.
+        {basis === "all" ? " Incluidos en esta comparación de honorarios." : " Excluidos de esta comparación de facturas registradas."}
+      </p>}
+      {reference !== "" && !validReference && <p className="tk-error" role="alert">Ingresa un monto entero igual o mayor que cero.</p>}
+    </div>
+  )
 }
 
 // Shape de respuesta del backend GET /obligaciones
@@ -234,7 +251,6 @@ export default function Workspace({ view }: { view: View }) {
   const [periodValue, setPeriod] = useState("");
   const period = periodValue || (store.ready ? today().slice(0, 7) : "2026-09");
   const [search, setSearch] = useState("");
-  const [periodPickerOpen, setPeriodPickerOpen] = useState(false);
   const [concept, setConcept] = useState("");
   const [status, setStatus] = useState("");
   const [machine, setMachine] = useState("");
@@ -275,10 +291,11 @@ export default function Workspace({ view }: { view: View }) {
     const controller = new AbortController();
     void (async () => {
       try {
-        const params = new URLSearchParams();
-        if (period) params.set("periodo", period);
+        // La gestión valida relaciones entre meses, postergaciones y abonos.
+        // Se carga el historial completo y el período se filtra en la vista.
+        // Filtrar esta petición dejaba postergaciones sin su mes de origen.
         const r = await authenticatedFetch(
-          `/obligaciones${params.toString() ? `?${params}` : ""}`,
+          "/obligaciones",
           { signal: controller.signal },
         );
         if (!r.ok) {
@@ -585,20 +602,6 @@ const isServerView =
     }
   }
 
-  /** Abre o cierra el selector nativo de período cuando el navegador lo permite. */
-  function togglePeriodPicker() {
-    const input = document.querySelector<HTMLInputElement>(".tk-period-input");
-    if (!input) return;
-    if (periodPickerOpen) {
-      input.blur();
-      setPeriodPickerOpen(false);
-      return;
-    }
-    input.showPicker?.();
-    input.focus();
-    setPeriodPickerOpen(true);
-  }
-
   if (!store.ready) return <div className="tk"><Empty>Cargando gestión…</Empty></div>;
 
   return (
@@ -668,12 +671,7 @@ const isServerView =
         <section className="tk-filters">
           <h2 className="tk-filters-title"><Icon name="filter" className="tk-filters-title-icon h-4 w-4" />Filtros</h2>
           <div className="tk-toolbar">
-        <Field label={view === "pagos" ? "Mes de recepción" : "Período de trabajo"}>
-          <button type="button" className="tk-period-btn" onClick={togglePeriodPicker}>
-            {period ? period.slice(0, 7) : "Seleccionar período"} <Icon name="calendar" className="h-4 w-4" />
-          </button>
-          <input type="month" className="tk-period-input" min="2000-01" max="2100-12" value={period} onChange={(e) => { if (e.target.value) { setPeriod(e.target.value); setPeriodPickerOpen(false); setSelected(null); } }} onBlur={() => setPeriodPickerOpen(false)} style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} />
-        </Field>
+        <PeriodSelector label={view === "pagos" ? "Mes de recepción" : "Período de trabajo"} value={period} onChange={(value) => { setPeriod(value); setSelected(null) }} />
         <label className="tk-field search"><span>Buscar cliente o RUT</span><input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Razón social o RUT" /></label>
         {(view === "clientes" || view === "obligaciones") && (
           <>
@@ -701,12 +699,7 @@ const isServerView =
             <div className="tk-home-metrics-heading">
               <h2 className="tk-metrics-group-label">Resumen del mes - <span className="tk-period-heading-label">{periodLabel(period)}</span></h2>
               <div className="tk-home-metrics-actions">
-                <Field label="Período de trabajo">
-                  <button type="button" className="tk-period-btn" onClick={togglePeriodPicker}>
-                    {period ? period.slice(0, 7) : "Seleccionar período"} <Icon name="calendar" className="h-4 w-4" />
-                  </button>
-                  <input type="month" className="tk-period-input" min="2000-01" max="2100-12" value={period} onChange={(e) => { if (e.target.value) { setPeriod(e.target.value); setPeriodPickerOpen(false); setSelected(null); } }} onBlur={() => setPeriodPickerOpen(false)} style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} />
-                </Field>
+                <PeriodSelector label="Período de trabajo" value={period} onChange={(value) => { setPeriod(value); setSelected(null) }} />
                 <button type="button" className="tk-icon-button" onClick={() => setHidden(!hidden)} aria-label={hidden ? "Mostrar montos" : "Ocultar montos"} title={hidden ? "Mostrar montos" : "Ocultar montos"}><Icon name={hidden ? "eye" : "eyeOff"} className="h-4 w-4" /></button>
               </div>
             </div>
@@ -907,7 +900,7 @@ const isServerView =
             </section>
             );
           })}
-          <section className="tk-card"><div className="tk-card-head"><h2>Comparativa mensual</h2></div><InvoiceComparison invoices={metaVista.invoices.filter((i) => i.period === period)} hidden={hidden} /></section>
+          <section className="tk-card"><div className="tk-card-head"><h2>Comparativa mensual con SII</h2></div><InvoiceComparison key={period} invoices={metaVista.invoices.filter((i) => i.period === period)} hidden={hidden} /></section>
         </>
       )}
       {view === "pagos" && (

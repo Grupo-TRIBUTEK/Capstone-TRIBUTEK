@@ -1,7 +1,8 @@
+import { parseId, parseFechaIsoOpcional } from '../common/parse.js'
 /**
  * Lógica de catálogo de servicios y asignaciones a clientes. Aquí se coordinan validaciones y operaciones del módulo.
  */
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import 'temporal-polyfill/global';
 import 'temporal-polyfill/types/global';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -30,7 +31,9 @@ export class ServiciosService {
 
   /** Exige un nombre y crea el servicio en el catálogo. */
   async crearServicio(datos: CreateServicioDto) {
+    if (typeof datos?.nombre !== 'string') throw new BadRequestException('El nombre del servicio debe ser texto.');
     const nombre = datos.nombre.trim();
+    if (nombre.length > 100) throw new BadRequestException('El nombre del servicio es demasiado largo.');
     if (!nombre) throw new ConflictException('El nombre del servicio es obligatorio.');
 
     return this.prisma.db.orm.public.Servicio.create({
@@ -42,15 +45,17 @@ export class ServiciosService {
 
   /** Valida el nombre y actualiza un servicio existente. */
   async actualizarServicio(id: string, datos: CreateServicioDto) {
+    if (typeof datos?.nombre !== 'string') throw new BadRequestException('El nombre del servicio debe ser texto.');
     const nombre = datos.nombre.trim();
+    if (nombre.length > 100) throw new BadRequestException('El nombre del servicio es demasiado largo.');
     if (!nombre) throw new ConflictException('El nombre del servicio es obligatorio.');
 
     const servicio = await this.prisma.db.orm.public.Servicio.where({
-      id: BigInt(id),
+      id: parseId(id, 'id'),
     }).first();
     if (!servicio) throw new NotFoundException('Servicio no encontrado.');
 
-    return this.prisma.db.orm.public.Servicio.where({ id: BigInt(id) }).update({
+    return this.prisma.db.orm.public.Servicio.where({ id: parseId(id, 'id') }).update({
       nombre,
       descripcion: datos.descripcion?.trim() || null,
       activo: datos.activo ?? servicio.activo,
@@ -85,8 +90,8 @@ export class ServiciosService {
   async crearAsignacion(datos: CreateAsignacionServicioDto) {
     await this.validarReferencias(datos.clienteId, datos.servicioId);
     const existente = await this.prisma.db.orm.public.ClienteServicio.where({
-      clienteId: BigInt(datos.clienteId),
-      servicioId: BigInt(datos.servicioId),
+      clienteId: parseId(datos.clienteId, 'clienteId'),
+      servicioId: parseId(datos.servicioId, 'servicioId'),
     }).first();
 
     if (existente) {
@@ -94,12 +99,10 @@ export class ServiciosService {
     }
 
     return this.prisma.db.orm.public.ClienteServicio.create({
-      clienteId: BigInt(datos.clienteId),
-      servicioId: BigInt(datos.servicioId),
-      fechaInicio: datos.fechaInicio ? Temporal.PlainDate.from(datos.fechaInicio) : null,
-      fechaTermino: datos.fechaTermino
-        ? Temporal.PlainDate.from(datos.fechaTermino)
-        : null,
+      clienteId: parseId(datos.clienteId, 'clienteId'),
+      servicioId: parseId(datos.servicioId, 'servicioId'),
+      fechaInicio: parseFechaIsoOpcional(datos.fechaInicio, 'fechaInicio'),
+      fechaTermino: parseFechaIsoOpcional(datos.fechaTermino, 'fechaTermino'),
       estado: datos.estado,
     } as any);
   }
@@ -108,17 +111,15 @@ export class ServiciosService {
   async actualizarAsignacion(id: string, datos: CreateAsignacionServicioDto) {
     await this.validarReferencias(datos.clienteId, datos.servicioId);
     const asignacion = await this.prisma.db.orm.public.ClienteServicio.where({
-      id: BigInt(id),
+      id: parseId(id, 'id'),
     }).first();
     if (!asignacion) throw new NotFoundException('Asignación no encontrada.');
 
-    return this.prisma.db.orm.public.ClienteServicio.where({ id: BigInt(id) }).update({
-      clienteId: BigInt(datos.clienteId),
-      servicioId: BigInt(datos.servicioId),
-      fechaInicio: datos.fechaInicio ? Temporal.PlainDate.from(datos.fechaInicio) : null,
-      fechaTermino: datos.fechaTermino
-        ? Temporal.PlainDate.from(datos.fechaTermino)
-        : null,
+    return this.prisma.db.orm.public.ClienteServicio.where({ id: parseId(id, 'id') }).update({
+      clienteId: parseId(datos.clienteId, 'clienteId'),
+      servicioId: parseId(datos.servicioId, 'servicioId'),
+      fechaInicio: parseFechaIsoOpcional(datos.fechaInicio, 'fechaInicio'),
+      fechaTermino: parseFechaIsoOpcional(datos.fechaTermino, 'fechaTermino'),
       estado: datos.estado,
     } as any);
   }
@@ -126,11 +127,11 @@ export class ServiciosService {
   /** Finaliza una asignación conservando su registro. */
   async finalizarAsignacion(id: string) {
     const asignacion = await this.prisma.db.orm.public.ClienteServicio.where({
-      id: BigInt(id),
+      id: parseId(id, 'id'),
     }).first();
     if (!asignacion) throw new NotFoundException('Asignación no encontrada.');
 
-    return this.prisma.db.orm.public.ClienteServicio.where({ id: BigInt(id) }).update({
+    return this.prisma.db.orm.public.ClienteServicio.where({ id: parseId(id, 'id') }).update({
       estado: 'FINALIZADO',
       fechaTermino: Temporal.Now.plainDateISO('America/Santiago'),
     } as any);
@@ -139,8 +140,8 @@ export class ServiciosService {
   /** Consulta cliente y servicio en paralelo y exige que ambos existan. */
   private async validarReferencias(clienteId: string, servicioId: string) {
     const [cliente, servicio] = await Promise.all([
-      this.prisma.db.orm.public.Cliente.where({ id: BigInt(clienteId) }).first(),
-      this.prisma.db.orm.public.Servicio.where({ id: BigInt(servicioId) }).first(),
+      this.prisma.db.orm.public.Cliente.where({ id: parseId(clienteId, 'clienteId') }).first(),
+      this.prisma.db.orm.public.Servicio.where({ id: parseId(servicioId, 'servicioId') }).first(),
     ]);
 
     if (!cliente) throw new NotFoundException('Cliente no encontrado.');

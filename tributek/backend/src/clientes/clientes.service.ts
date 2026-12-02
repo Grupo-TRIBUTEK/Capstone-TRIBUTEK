@@ -1,8 +1,11 @@
+import { isEmail } from 'class-validator'
+import { parseId } from '../common/parse.js'
 /**
  * Lógica de directorio de clientes y cuentas del portal. Aquí se coordinan validaciones y operaciones del módulo.
  */
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -26,10 +29,10 @@ export class ClientesService {
 
   /** Guarda la ficha y, si se solicitó acceso al portal, prepara su cuenta e invitación. */
   async crearCliente(datos: CreateClienteDto) {
-    const cliente = await this.prisma.db.orm.public.Cliente.create({
+    const cliente = await this.tratarDuplicado(() => this.prisma.db.orm.public.Cliente.create({
       ...this.clienteData(datos),
       creadoEn: Temporal.Now.instant(),
-    });
+    }));
     if (!datos.accesoPortal?.invitar) return this.serializarCliente(cliente);
     const usuario = await this.crearCuentaInvitada(
       cliente.id,
@@ -43,7 +46,7 @@ export class ClientesService {
 
   /** Actualiza la ficha y procesa los cambios solicitados en la cuenta vinculada mediante UsuarioCliente. */
   async actualizarCliente(id: string, datos: CreateClienteDto) {
-    const clienteId = BigInt(id);
+    const clienteId = parseId(id, 'clienteId');
     let vinculoPortal: any;
     let usuarioPortal: any;
     if (datos.accesoPortal) {
@@ -68,9 +71,9 @@ export class ClientesService {
       datos.accesoPortal?.email !== undefined
         ? await this.validarEmailUsuario(datos.accesoPortal.email, usuarioPortal?.id)
         : undefined;
-    const cliente = await this.prisma.db.orm.public.Cliente.where({
+    const cliente = await this.tratarDuplicado(() => this.prisma.db.orm.public.Cliente.where({
       id: clienteId,
-    }).update(this.clienteData(datos));
+    }).update(this.clienteData(datos)));
 
     if (datos.accesoPortal?.revocar && vinculoPortal) {
       await this.prisma.db.orm.public.UsuarioCliente.where({
@@ -161,7 +164,7 @@ export class ClientesService {
 
   /** Busca la cuenta vinculada al cliente, prefiriendo el vínculo marcado como principal. */
   private async buscarUsuarioPortal(id: string) {
-    const clienteId = BigInt(id);
+    const clienteId = parseId(id, 'clienteId');
     const vinculos = await this.prisma.db.orm.public.UsuarioCliente.where({
       clienteId,
     }).all();
@@ -274,18 +277,42 @@ export class ClientesService {
   }
 
   /** Selecciona los campos que se guardan en Cliente, separándolos de las opciones de acceso al portal. */
+  private async tratarDuplicado<T>(operation: () => PromiseLike<T>): Promise<T> {
+    try { return await operation() } catch (error) {
+      let cause: unknown = error
+      for (let depth = 0; depth < 5 && cause && typeof cause === 'object'; depth++) {
+        if ('code' in cause && cause.code === '23505') throw new ConflictException('Ya existe un cliente con ese RUT.')
+        cause = 'cause' in cause ? cause.cause : null
+      }
+      throw error
+    }
+  }
+
   private clienteData(datos: CreateClienteDto) {
-    if (!formatoRutValido(datos.rut)) throw new BadRequestException(RUT_MENSAJE)
+    if (!datos || !formatoRutValido(datos.rut)) throw new BadRequestException(RUT_MENSAJE)
+    const texto = (value: unknown, field: string, max: number, required = false) => {
+      if (value === undefined || value === null) {
+        if (required) throw new BadRequestException(`${field} es obligatorio.`)
+        return undefined
+      }
+      if (typeof value !== 'string' || value.trim().length > max || (required && !value.trim()))
+        throw new BadRequestException(`${field} inválido.`)
+      return value.trim()
+    }
+    if (!['Empresa', 'Persona'].includes(datos.tipoCliente)) throw new BadRequestException('Tipo de cliente inválido.')
+    if (!['Activo', 'Inactivo', 'Pendiente'].includes(datos.estado)) throw new BadRequestException('Estado de cliente inválido.')
+    const email = texto(datos.emailContacto, 'Correo de contacto', 150)
+    if (email && !isEmail(email)) throw new BadRequestException('Correo de contacto inválido.')
     return {
       tipoCliente: datos.tipoCliente,
       rut: datos.rut.trim().toUpperCase(),
-      nombreRazonSocial: datos.nombreRazonSocial,
-      contactoPrincipal: datos.contactoPrincipal,
-      emailContacto: datos.emailContacto,
-      telefono: datos.telefono,
-      direccion: datos.direccion,
+      nombreRazonSocial: texto(datos.nombreRazonSocial, 'Nombre o razón social', 180, true),
+      contactoPrincipal: texto(datos.contactoPrincipal, 'Contacto principal', 120),
+      emailContacto: email,
+      telefono: texto(datos.telefono, 'Teléfono', 30),
+      direccion: texto(datos.direccion, 'Dirección', 250),
       estado: datos.estado,
-    } as any;
+    } as any
   }
 
   /** Convierte el ID a texto para transportarlo en JSON sin perder precisión numérica. */
@@ -323,7 +350,7 @@ export class ClientesService {
   /** Busca la ficha por ID y devuelve 404 si no existe. */
   async obtenerCliente(id: string) {
     const cliente = await this.prisma.db.orm.public.Cliente.where({
-      id: BigInt(id),
+      id: parseId(id, 'clienteId'),
     }).first();
     if (!cliente) throw new NotFoundException('Cliente no encontrado.');
     return cliente;

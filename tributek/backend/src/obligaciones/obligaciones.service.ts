@@ -1,3 +1,4 @@
+import { bloquearCliente } from '../common/financial-lock.js'
 /**
  * Lógica de montos mensuales, abonos y postergaciones. Aquí se coordinan validaciones y operaciones del módulo.
  */
@@ -398,6 +399,7 @@ export class ObligacionesService {
     const periodoId = await this.periodos.asegurar(clienteId, anio, mes);
 
     await this.prisma.db.transaction(async (tx) => {
+      await bloquearCliente(this.prisma.db, tx, clienteId);
       const actual = await tx.orm.public.MesCliente.where({ periodoId }).first();
       const abonos = actual
         ? await tx.orm.public.AbonoMes.where({ mesId: actual.id }).all()
@@ -554,6 +556,7 @@ export class ObligacionesService {
     }
 
     const abono = await this.prisma.db.transaction(async (tx) => {
+      await bloquearCliente(this.prisma.db, tx, clienteId);
       let postergacionId: bigint | null = null;
       if (meta.postergacionId !== null) {
         const postergacion = await tx.orm.public.PostergacionMes.where({
@@ -631,7 +634,13 @@ export class ObligacionesService {
       ? await this.prisma.db.orm.public.Cliente.where({ id: periodo.clienteId }).first()
       : null;
 
-    await this.prisma.db.orm.public.AbonoMes.where({ id: abonoId }).delete();
+    if (!periodo) throw new NotFoundException('Período del abono no encontrado.');
+    await this.prisma.db.transaction(async tx => {
+      await bloquearCliente(this.prisma.db, tx, periodo.clienteId);
+      const actual = await tx.orm.public.AbonoMes.where({ id: abonoId }).first();
+      if (!actual) throw new NotFoundException('Abono no encontrado.');
+      await tx.orm.public.AbonoMes.where({ id: abonoId }).delete();
+    });
     if (!periodo || !cliente) return { id: abonoIdRaw, deleted: true };
     return {
       ...this.formaAbono(abono, periodo, String(periodo.clienteId)),
@@ -697,6 +706,7 @@ export class ObligacionesService {
     }
 
     const postergacion = await this.prisma.db.transaction(async (tx) => {
+      await bloquearCliente(this.prisma.db, tx, clienteId);
       const saldo = await this.saldoConcepto(
         tx,
         mesRow.id,
@@ -763,6 +773,9 @@ export class ObligacionesService {
     }
 
     const actualizado = await this.prisma.db.transaction(async (tx) => {
+      await bloquearCliente(this.prisma.db, tx, periodo.clienteId);
+      const postergacion = await tx.orm.public.PostergacionMes.where({ id: postergacionId }).first();
+      if (!postergacion) throw new NotFoundException('Postergación no encontrada.');
       const saldo = await this.saldoConcepto(
         tx,
         mesRow.id,
@@ -813,18 +826,15 @@ export class ObligacionesService {
     }).first();
     if (!postergacion) throw new NotFoundException('Postergación no encontrada.');
 
-    const abonados = await this.prisma.db.orm.public.AbonoMes.where({
-      postergacionId,
-    }).all();
-    if (abonados.length) {
-      throw new BadRequestException(
-        'Corrige primero los abonos asociados a esta postergación.',
-      );
-    }
+    await this.prisma.db.transaction(async tx => {
+      await bloquearCliente(this.prisma.db, tx, postergacion.clienteId);
+      const actual = await tx.orm.public.PostergacionMes.where({ id: postergacionId }).first();
+      if (!actual) throw new NotFoundException('Postergación no encontrada.');
+      const abonados = await tx.orm.public.AbonoMes.where({ postergacionId }).all();
+      if (abonados.length) throw new BadRequestException('Corrige primero los abonos asociados a esta postergación.');
+      await tx.orm.public.PostergacionMes.where({ id: postergacionId }).delete();
+    });
 
-    await this.prisma.db.orm.public.PostergacionMes.where({
-      id: postergacionId,
-    }).delete();
     return { id: postergacionIdRaw, deleted: true };
   }
 

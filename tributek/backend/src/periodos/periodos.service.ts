@@ -1,3 +1,4 @@
+import { bloquearCliente } from '../common/financial-lock.js'
 /**
  * Lógica de períodos contables por cliente, año y mes. Aquí se coordinan validaciones y operaciones del módulo.
  */
@@ -59,6 +60,7 @@ export class PeriodosService {
     if (!cliente) throw new NotFoundException('Cliente no encontrado.');
 
     await this.prisma.db.transaction(async (tx) => {
+      await bloquearCliente(this.prisma.db, tx, clienteId);
       const actual = await tx.orm.public.PeriodoCliente.where({
         clienteId,
         anio,
@@ -94,22 +96,25 @@ export class PeriodosService {
   // QUIÉN LO USA: F29Service — `proyecciones_f29.periodo_id` es FK NOT NULL,
   //   así que guardar una proyección exige crear el período antes si no existe.
   async asegurar(clienteId: bigint, anio: number, mes: number): Promise<bigint> {
-    const existente = await this.prisma.db.orm.public.PeriodoCliente.where({
-      clienteId,
-      anio,
-      mes,
-    }).first();
-    if (existente) return existente.id;
-    const creado = await this.prisma.db.orm.public.PeriodoCliente.create({
-      clienteId,
-      anio,
-      mes,
-      estadoContable: ESTADO_ABIERTO,
-      fechaVencimiento: null,
-      cerrado: false,
-      creadoEn: Temporal.Now.instant(),
+    return this.prisma.db.transaction(async (tx) => {
+      await bloquearCliente(this.prisma.db, tx, clienteId);
+      const existente = await tx.orm.public.PeriodoCliente.where({
+        clienteId,
+        anio,
+        mes,
+      }).first();
+      if (existente) return existente.id;
+      const creado = await tx.orm.public.PeriodoCliente.create({
+        clienteId,
+        anio,
+        mes,
+        estadoContable: ESTADO_ABIERTO,
+        fechaVencimiento: null,
+        cerrado: false,
+        creadoEn: Temporal.Now.instant(),
+      });
+      return creado.id;
     });
-    return creado.id;
   }
 
   // Devuelve todos los IDs de períodos para una lista de clientes

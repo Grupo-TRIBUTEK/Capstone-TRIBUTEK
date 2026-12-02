@@ -28,6 +28,29 @@ const m = await import(
   )
 );
 const { newMonth } = await import(base);
+
+test("la comparación incluye honorarios sin factura y separa los montos registrados", () => {
+  const rows = Array.from({ length: 3 }, (_, i) => ({
+    id: String(i), amount: 15000, number: "", date: "",
+  }))
+  const summary = m.invoiceSummary(rows)
+  assert.deepEqual(summary, { total: 45000, registered: 0, pending: 45000, pendingCount: 3 })
+  assert.equal(summary.total - 40000, 5000)
+})
+
+test("las facturas registradas requieren número y fecha y conservan otros servicios", () => {
+  const rows = [
+    { amount: 15000, number: "123", date: "2026-11-30", kind: "monthly" },
+    { amount: 8000, number: "124", date: "2026-11-30", kind: "extra" },
+    { amount: 9000, number: "   ", date: "2026-11-30" },
+    { amount: 10000, number: "125", date: "" },
+  ]
+  assert.deepEqual(m.invoiceSummary(rows), {
+    total: 42000, registered: 23000, pending: 19000, pendingCount: 2,
+  })
+  assert.deepEqual(m.invoiceSummary([]), { total: 0, registered: 0, pending: 0, pendingCount: 0 })
+})
+
 function fixture() {
   const a = newMonth("a", "2026-07"),
     b = newMonth("a", "2026-08");
@@ -96,6 +119,30 @@ function postponed() {
     note: "",
   });
 }
+
+test("guardar diciembre conserva la postergación y los abonos de noviembre", () => {
+  const previous = newMonth("a", "2026-11")
+  previous.amounts.Impuestos = 40000
+  const current = newMonth("a", "2026-12")
+  current.amounts.Impuestos = 40000
+  const data = m.postpone({ ...fixture(), months: [previous, current] }, {
+    id: "noviembre", clientId: "a", period: "2026-11", concept: "Impuestos",
+    amount: 40000, due: "2026-12-20", note: "Postergación anterior",
+  })
+  data.payments = [{
+    id: "abono", clientId: "a", period: "2026-11", concept: "Impuestos",
+    amount: 10000, date: "2026-11-30", createdAt: "2026-11-30T12:00:00Z", note: "", deferredId: "noviembre",
+  }]
+  // Reproduce la carga incompleta que provocaba el aviso al cambiar de mes.
+  assert.throws(() => m.updateMonth({ ...data, months: [current], payments: [] }, { ...current, sent: true }), /postergación/)
+  const saved = m.updateMonth(data, { ...current, sent: true })
+  assert.equal(saved.months.find(row => row.period === "2026-12").sent, true)
+  assert.equal(saved.months.find(row => row.period === "2026-12").amounts.Impuestos, 40000)
+  assert.equal(m.deferralBalance(saved, m.extra(saved).deferrals[0]), 30000)
+  assert.deepEqual(saved.management.deferrals, data.management.deferrals)
+  assert.deepEqual(saved.payments, data.payments)
+})
+
 test("postergación conserva origen, sale del exigible y del mensaje", () => {
   const d = postponed();
   assert.equal(d.months[0].amounts.Impuestos, 200);
@@ -226,3 +273,13 @@ test("ingresos separa honorarios, reembolsos e importes pagados a instituciones"
   assert.deepEqual(m.receivedByCategory(next,"2026-08"),{services:50,reimbursements:20});
   assert.deepEqual(m.receivedByCategory(next,"2026-07"),{services:0,reimbursements:0});
 });
+
+test('auditoría permite iguales IDs en factura y postergación de tablas diferentes', () => {
+  const d = fixture()
+  d.management = m.blankManagement()
+  d.management.deferrals = [{ id:'1', clientId:'a', period:'2026-07', concept:'Impuestos', amount:50, due:'2026-09-20', note:'' }]
+  d.management.invoices = [{ id:'1', clientId:'a', period:'2026-08', kind:'monthly', name:'QA', rut:'19000001-K', amount:100, description:'Ficticio',number:'',date:'',note:'' }]
+  assert.equal(m.validateLedger(d), d)
+  assert.throws(() => m.validateLedger({...d,management:{...d.management,invoices:[...d.management.invoices,...d.management.invoices]}}), /facturación/)
+  assert.throws(() => m.validateLedger({...d,management:{...d.management,deferrals:[...d.management.deferrals,...d.management.deferrals]}}), /postergación/)
+})

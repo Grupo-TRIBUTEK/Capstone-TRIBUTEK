@@ -51,6 +51,21 @@ export type Invoice = {
   date: string;
   note: string;
 };
+
+/** Separa los honorarios del período de las filas con número y fecha de factura. */
+export function invoiceSummary(invoices: Invoice[]) {
+  return invoices.reduce((summary, invoice) => {
+    summary.total += invoice.amount
+    if (invoice.number.trim() && invoice.date.trim()) {
+      summary.registered += invoice.amount
+    } else {
+      summary.pending += invoice.amount
+      summary.pendingCount += 1
+    }
+    return summary
+  }, { total: 0, registered: 0, pending: 0, pendingCount: 0 })
+}
+
 export const processSteps = [
   "Reunión inicial",
   "Estatutos",
@@ -157,7 +172,8 @@ export function debt(
 export function validateLedger(data: Ledger): Ledger {
   parseData(JSON.stringify(data));
   const e = extra(data),
-    ids = new Set<string>();
+    deferralIds = new Set<string>(),
+    invoiceIds = new Set<string>();
   if (
     !e.profiles ||
     !Array.isArray(e.deferrals) ||
@@ -169,7 +185,7 @@ export function validateLedger(data: Ledger): Ledger {
   const client = (id: string) => data.clients.some((c) => c.id === id);
   for (const d of e.deferrals) {
     if (
-      ids.has(d.id) ||
+      deferralIds.has(d.id) ||
       !d.id ||
       !client(d.clientId) ||
       !validPeriod(d.period) ||
@@ -182,7 +198,7 @@ export function validateLedger(data: Ledger): Ledger {
       d.note.length > 500
     )
       throw new Error("Revisa los datos de la postergación.");
-    ids.add(d.id);
+    deferralIds.add(d.id);
     if (deferralBalance(data, d) < 0)
       throw new Error("La postergación tiene abonos superiores a su monto.");
   }
@@ -212,7 +228,7 @@ export function validateLedger(data: Ledger): Ledger {
         throw new Error("El monto no puede ser menor que sus abonos y postergaciones.");
   for (const inv of e.invoices) {
     if (
-      ids.has(inv.id) ||
+      invoiceIds.has(inv.id) ||
       !inv.id ||
       !["monthly", "extra"].includes(inv.kind) ||
       !client(inv.clientId) ||
@@ -227,7 +243,7 @@ export function validateLedger(data: Ledger): Ledger {
       throw new Error("Revisa la fila de facturación.");
     if (Boolean(inv.number.trim()) !== Boolean(inv.date))
       throw new Error("Completa número y fecha de factura juntos.");
-    ids.add(inv.id);
+    invoiceIds.add(inv.id);
   }
   for (const p of e.processes) {
     if (

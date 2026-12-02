@@ -14,7 +14,11 @@ export function parseId(raw: unknown, campo: string): bigint {
   if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
     throw new BadRequestException(`${campo} inválido: debe ser un número.`);
   }
-  return BigInt(raw);
+  const id = BigInt(raw);
+  if (id < 1n || id > 9223372036854775807n) {
+    throw new BadRequestException(`${campo} inválido: fuera del rango permitido.`);
+  }
+  return id;
 }
 
 /** Convierte el año recibido y exige un entero entre 2000 y 2099; un valor inválido produce HTTP 400. */

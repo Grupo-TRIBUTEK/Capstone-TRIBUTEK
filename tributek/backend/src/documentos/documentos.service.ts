@@ -1,3 +1,4 @@
+import { validarFirmaDeclarada } from '../common/file-signature.js'
 /**
  * Lógica de documentos y archivos asociados. Aquí se coordinan validaciones y operaciones del módulo.
  */
@@ -84,6 +85,7 @@ export class DocumentosService {
       throw new BadRequestException('Cliente, período y tipo son obligatorios.');
     if (file.size > 10 * 1024 * 1024)
       throw new BadRequestException('El archivo no puede superar 10 MB.');
+    validarFirmaDeclarada(file);
     const periodo = this.parsePeriodo(data.periodo);
     const clienteId = BigInt(data.clienteId);
     const cliente = await this.prisma.db.orm.public.Cliente.where({
